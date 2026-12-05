@@ -61,7 +61,7 @@ export function VerifyPanel() {
         <div className="panel-empty">
           <IconFlask width={28} height={28} />
           <p>未运行核查</p>
-          <p className="muted">覆盖：闪烁子两代恢复、滑翔机四代 (1,1)、B0 全空第一代全活、同步旧代、环边、固定边界消失、全空全满、PRNG 复现、JSON 往返、分支版本语义、暂停不偷跑、基准取消、IndexedDB 往返。</p>
+          <p className="muted">覆盖：闪烁子两代恢复、滑翔机四代 (1,1)、B0 全空第一代全活、同步旧代、环边、固定边界消失、全空全满、PRNG 复现、JSON 往返、分支版本语义、暂停不偷跑、基准取消、IndexedDB 往返，以及 7 项 CAW1 图样库核查（18B 头精确定义、窗口查询访问统计、非法包拒绝、原子入库/刷新/取消、盖章边界语义、过期签名、四图样编码证据）。</p>
         </div>
       )}
     </div>

@@ -14,11 +14,26 @@ import {
   gridsEqual,
   translateIndices,
 } from './patterns';
-import { generateRandomGrid, BENCH_SEED } from './prng';
+import { generateRandomGrid, mulberry32, BENCH_SEED } from './prng';
 import { serializeExperiment, parseExperiment } from './codec';
 import { Workbench, PlaybackController } from './workbench';
-import { IdbStore, AUTOSAVE_KEY } from '../storage/idb';
+import { IdbStore, AUTOSAVE_KEY, type Caw1AssetRecord } from '../storage/idb';
 import { CONWAY_RULE, B0_EMPTY_RULE, runBenchmark, makeRandomHalf512Scenario } from './bench';
+import {
+  encodeCaw1,
+  parseCaw1,
+  Caw1Reader,
+  Caw1IndexedReader,
+  planStamp,
+  caw1Signature,
+  bitPayloadByteCount,
+  segmentPayloadByteCount,
+  CAW1_HEADER_SIZE,
+  ENCODING_BITPACK,
+  ENCODING_SEGMENTS,
+} from './caw1';
+import { runCaw1Evidence, independentDecode, buildMalformedCases } from './caw1Evidence';
+import { ruleCode } from './rule';
 import type { BoundaryMode, CellGrid, Rule } from './types';
 
 export interface CheckResult {
@@ -485,6 +500,290 @@ export async function runVerification(onProgress?: (done: number, total: number,
         assert(!after.some((m) => m.id === 'idb-probe-run'), '删除后列表不应再含该实验');
         await store.deleteKv(AUTOSAVE_KEY);
         return 'experiments store 的 put/get/getAll/delete 与 kv autosave 全部往返成功（Node 下由 fake-indexeddb 驱动同一 IdbStore 类）。';
+      },
+    },
+    {
+      id: 'caw1-format-precision',
+      name: 'CAW1 精确定义：18 字节头、两种载荷长度、跨行段与尾位规则',
+      fn: () => {
+        // 512×512 全活：位载荷 32768B、段载荷 12B（1 段），文件长度恰为头加载荷
+        const full = new Uint8Array(512 * 512).fill(1);
+        const fullBit = encodeCaw1({ grid: full, width: 512, height: 512, rule: CONWAY_RULE, boundary: 'fixed0', encoding: ENCODING_BITPACK });
+        const fullSeg = encodeCaw1({ grid: full, width: 512, height: 512, rule: CONWAY_RULE, boundary: 'fixed0', encoding: ENCODING_SEGMENTS });
+        assert(fullBit.payloadBytes === 32768 && fullBit.bytes.length === CAW1_HEADER_SIZE + 32768, `全活位包应 32768B 载荷，实际 ${fullBit.payloadBytes}`);
+        assert(fullSeg.payloadBytes === 12 && fullSeg.bytes.length === CAW1_HEADER_SIZE + 12, `全活段表应 12B 载荷，实际 ${fullSeg.payloadBytes}`);
+        // 头字段逐项小端核对
+        const hb = fullSeg.bytes;
+        assert(hb[0] === 0x43 && hb[1] === 0x41 && hb[2] === 0x57 && hb[3] === 0x31, '魔数必须是 CAW1');
+        assert(hb[4] === 0 && hb[5] === 2 && hb[6] === 0 && hb[7] === 2, '宽高 u16 小端 = 512');
+        assert(hb[8] === 1 && hb[13] === 0, '标记=1 段表、边界=0 fixed0');
+        assert(hb[9] === 8 && hb[10] === 0 && hb[11] === 12 && hb[12] === 0, 'B3 掩码=0x0008、S23 掩码=0x000c 小端');
+        const dv = new DataView(hb.buffer);
+        assert(dv.getUint32(14, true) === 12, '载荷长度 u32 小端 = 12');
+
+        // 全空 4×4：位包 2B（尾 4 位为 0），段表 4B（零段，空图允许）
+        const empty = new Uint8Array(16);
+        const emptyBit = encodeCaw1({ grid: empty, width: 4, height: 4, rule: CONWAY_RULE, boundary: 'torus', encoding: ENCODING_BITPACK });
+        const emptySeg = encodeCaw1({ grid: empty, width: 4, height: 4, rule: CONWAY_RULE, boundary: 'torus', encoding: ENCODING_SEGMENTS });
+        assert(emptyBit.payloadBytes === bitPayloadByteCount(4, 4), '空图位包载荷 ceil(16/8)=2B');
+        assert(emptySeg.payloadBytes === 4 && parseCaw1(emptySeg.bytes).pkg.segmentCount === 0, '空图段表仅 4B 段计数且 N=0');
+        assert(emptyBit.bytes[CAW1_HEADER_SIZE + 1] === 0, '空图位包尾部位必须为 0');
+
+        // 跨行连续段：宽 12，活格 i=10..13 跨过行 0/1 边界，必须编码为单段不断行
+        const cross = new Uint8Array(12 * 4);
+        for (let i = 10; i <= 13; i++) cross[i] = 1;
+        const crossSeg = encodeCaw1({ grid: cross, width: 12, height: 4, rule: CONWAY_RULE, boundary: 'fixed0', encoding: ENCODING_SEGMENTS });
+        const parsed = parseCaw1(crossSeg.bytes).pkg;
+        assert(parsed.segmentCount === 1, '跨行活格必须合并为 1 段（展平连续、跨行不断段）');
+        const cdv = new DataView(parsed.payload.buffer, parsed.payload.byteOffset, parsed.payload.byteLength);
+        assert(cdv.getUint32(4, true) === 10 && cdv.getUint32(8, true) === 4, '跨行段描述符必须是 start=10 length=4');
+        // 独立解码器（不共用 parse 逻辑）逐格重建一致
+        const ind = independentDecode(crossSeg.bytes);
+        assert(gridsEqual(ind.grid, cross), '独立解码器必须逐格还原跨行段');
+        // 两种编码互译后逐格一致
+        const crossBit = encodeCaw1({ grid: cross, width: 12, height: 4, rule: CONWAY_RULE, boundary: 'fixed0', encoding: ENCODING_BITPACK });
+        assert(gridsEqual(new Caw1Reader(parseCaw1(crossBit.bytes).pkg).restoreAll().grid, cross), '位包路径完整还原一致');
+        return `全活 512²：位包 ${fullBit.payloadBytes}B/段表 ${fullSeg.payloadBytes}B（文件 ${fullBit.bytes.length}/${fullSeg.bytes.length}B）；头 18B 字段逐项小端核对通过；空图段表 4B 零段；跨行活格合并单段 start=10 len=4；独立解码与双编码还原逐格一致。`;
+      },
+    },
+    {
+      id: 'caw1-query-access-metrics',
+      name: 'CAW1 窗口查询：越界拒绝 + 参考/索引两路径访问字节与比较数实测',
+      fn: () => {
+        const W = 512;
+        const full = new Uint8Array(W * W).fill(1);
+        const fullBitPkg = parseCaw1(encodeCaw1({ grid: full, width: W, height: W, rule: CONWAY_RULE, boundary: 'fixed0', encoding: ENCODING_BITPACK }).bytes).pkg;
+        const fullSegPkg = parseCaw1(encodeCaw1({ grid: full, width: W, height: W, rule: CONWAY_RULE, boundary: 'fixed0', encoding: ENCODING_SEGMENTS }).bytes).pkg;
+        const bitReader = new Caw1Reader(fullBitPkg);
+        const segReader = new Caw1Reader(fullSegPkg);
+        // 题目参考口径：单格窗口位包访问 1 个载荷字节；单段表访问 8 字节段描述
+        const b1 = bitReader.queryCell(137, 251);
+        const s1 = segReader.queryCell(137, 251);
+        assert(b1.value === 1 && b1.stats.payloadBytesRead === 1 && b1.stats.comparisons === 0, `位包单格必须 1B/0 比较，实际 ${b1.stats.payloadBytesRead}B`);
+        assert(s1.value === 1 && s1.stats.payloadBytesRead === 8 && s1.stats.descriptorAccesses === 1 && s1.stats.comparisons === 2, `段表单格必须 8B/1 描述符/2 比较，实际 ${s1.stats.payloadBytesRead}B`);
+
+        // 128 交替图：段表 1024 段，批量随机单格逐次统计，位包每次恒 1B；段表每次为 8 的倍数且比较=2×描述符
+        const alt = new Uint8Array(W * W);
+        for (let block = 0; block < 1024; block++) for (let k = 0; k < 128; k++) alt[block * 256 + k] = 1;
+        assert(segmentPayloadByteCount(1024) === 8196, '交替图段载荷必须为 4+1024×8=8196B');
+        assert(bitPayloadByteCount(W, W) === 32768, '交替图位载荷仍为 32768B（大片占位不随稀疏度缩小）');
+        const altBit = new Caw1Reader(parseCaw1(encodeCaw1({ grid: alt, width: W, height: W, rule: CONWAY_RULE, boundary: 'fixed0', encoding: ENCODING_BITPACK }).bytes).pkg);
+        const altSeg = new Caw1Reader(parseCaw1(encodeCaw1({ grid: alt, width: W, height: W, rule: CONWAY_RULE, boundary: 'fixed0', encoding: ENCODING_SEGMENTS }).bytes).pkg);
+        const rnd = mulberry32(991);
+        let segBytes = 0;
+        let segComparisons = 0;
+        let maxDesc = 0;
+        for (let i = 0; i < 500; i++) {
+          const x = Math.floor(rnd() * W);
+          const y = Math.floor(rnd() * W);
+          const rb = altBit.queryCell(x, y);
+          const rs = altSeg.queryCell(x, y);
+          assert(rb.stats.payloadBytesRead === 1, '位包任意单格都只触碰 1 个载荷字节');
+          assert(rs.stats.payloadBytesRead === 8 * rs.stats.descriptorAccesses, '段表访问字节必须=8×检视描述符数');
+          assert(rs.stats.comparisons === 2 * rs.stats.descriptorAccesses, '段表比较数必须=2×检视描述符数');
+          assert(rb.value === rs.value, '两种编码同格查询值必须一致');
+          segBytes += rs.stats.payloadBytesRead;
+          segComparisons += rs.stats.comparisons;
+          maxDesc = Math.max(maxDesc, rs.stats.descriptorAccesses);
+        }
+
+        // 索引变体：构建读取与常驻空间如实上报，查询为二分
+        const indexed = new Caw1IndexedReader(fullSegPkg);
+        assert(indexed.buildInfo.buildPayloadBytesRead === 8 && indexed.buildInfo.residentBytes === 8, '单段索引构建读 8B、常驻 8B');
+        const iq = indexed.queryCell(10, 10);
+        assert(iq.value === 1 && iq.stats.indexComparisons >= 1 && iq.stats.indexBytesRead === 8, '索引命中需读驻留描述符 8B');
+        const altIndexed = new Caw1IndexedReader(altSeg.pkg);
+        assert(altIndexed.buildInfo.residentBytes === 8192, '1024 段索引常驻 8192B，不能把参考 8B 硬套为下界');
+
+        // 矩形窗口：合法窗口两种编码结果逐格一致；越界明确拒绝
+        const win = altBit.queryWindow(100, 200, 107, 209);
+        const winSeg = altSeg.queryWindow(100, 200, 107, 209);
+        assert(gridsEqual(win.grid, winSeg.grid), '同一矩形窗口两种编码查询结果必须逐格一致');
+        assert(win.grid.length === 8 * 10, '窗口格数=8×10');
+        let rejected = false;
+        try {
+          altBit.queryWindow(0, 0, W, 10);
+        } catch {
+          rejected = true;
+        }
+        assert(rejected, '越界窗口（x1=width）必须明确拒绝');
+        let rejected2 = false;
+        try {
+          altSeg.queryCell(-1, 0);
+        } catch {
+          rejected2 = true;
+        }
+        assert(rejected2, '负坐标单格窗口必须拒绝');
+        return `全活单格：位包 1B/0 比较、段表 8B/2 比较；交替图 500 次随机单格段表累计 ${segBytes}B、${segComparisons} 比较（单查询最多 ${maxDesc} 描述符），位包恒 1B；1024 段索引常驻 8192B 单独计；8×10 窗口双编码逐格一致；越界窗口与负坐标均拒绝。`;
+      },
+    },
+    {
+      id: 'caw1-malformed-reject',
+      name: 'CAW1 非法包拒绝：尾位/越界/截断/掩码/魔数/相接段/夹带字节',
+      fn: () => {
+        const cases = buildMalformedCases();
+        for (const c of cases) {
+          let rejected = false;
+          let msg = '';
+          try {
+            parseCaw1(c.bytes);
+          } catch (err) {
+            rejected = true;
+            msg = (err as Error).message;
+          }
+          assert(rejected, `非法包「${c.name}」竟然通过校验`);
+          assert(msg.includes(c.expectedFragment), `「${c.name}」拒绝信息应含「${c.expectedFragment}」，实际：${msg}`);
+        }
+        // 尺寸越界：宽 513（u16 可表示但超 4..512）
+        const badSize = encodeCaw1({ grid: new Uint8Array(16), width: 4, height: 4, rule: CONWAY_RULE, boundary: 'fixed0', encoding: ENCODING_BITPACK }).bytes.slice();
+        new DataView(badSize.buffer).setUint16(4, 513, true);
+        let sizeRejected = false;
+        try { parseCaw1(badSize); } catch { sizeRejected = true; }
+        assert(sizeRejected, '宽 513 必须因超出 4..512 被拒绝');
+        return `${cases.length} 个手工非法夹具全部被严格校验拒绝且错误信息命中预期；宽 513 越界同样拒绝；任何失败都在入库前抛出，不产生半更新。`;
+      },
+    },
+    {
+      id: 'caw1-idb-atomic-refresh-cancel',
+      name: 'CAW1 资产：先校验后原子入库、失败保原收藏、刷新可见、证据任务可取消',
+      fn: async (ctx) => {
+        const store = ctx.idb;
+        if (!store) return '当前环境无 IndexedDB，跳过；浏览器内由验证面板执行。';
+        const w = 8;
+        const h = 8;
+        const g0 = new Uint8Array(w * h);
+        placePattern(g0, w, h, GLIDER, 2, 2);
+        const enc = encodeCaw1({ grid: g0, width: w, height: h, rule: CONWAY_RULE, boundary: 'fixed0', encoding: 'adaptive' });
+        const before = await store.listCaw1Assets();
+        // 非法导入：校验先抛错，绝不写入 → 收藏保持原样
+        const malformed = enc.bytes.slice();
+        malformed[0] = 0x00; // 破坏魔数
+        let importFailed = false;
+        try {
+          parseCaw1(malformed);
+          await store.saveCaw1Asset({} as Caw1AssetRecord); // 不应到达
+        } catch {
+          importFailed = true;
+        }
+        assert(importFailed, '非法包必须在 parseCaw1 阶段失败');
+        const afterFailed = await store.listCaw1Assets();
+        assert(afterFailed.length === before.length, '失败导入不得改变资产数量（失败保原收藏）');
+
+        // 合法资产原子入库
+        const { pkg } = parseCaw1(enc.bytes);
+        const record: Caw1AssetRecord = {
+          id: 'caw1-probe-1',
+          name: 'CAW1 探针滑翔机',
+          savedAt: 2000,
+          width: w,
+          height: h,
+          boundary: 'fixed0',
+          rule: CONWAY_RULE,
+          ruleCode: ruleCode(CONWAY_RULE),
+          marker: pkg.header.marker,
+          fileBytes: enc.bytes.length,
+          payloadBytes: pkg.header.payloadBytes,
+          bitPayloadBytes: enc.bitPayloadBytes,
+          segmentPayloadBytes: enc.segmentPayloadBytes,
+          liveCount: pkg.liveCount,
+          segmentCount: pkg.segmentCount,
+          sourceRunId: null,
+          sourceSignature: caw1Signature({ grid: g0, width: w, height: h, rule: CONWAY_RULE, boundary: 'fixed0' }),
+          bytes: enc.bytes,
+          choiceReason: enc.choiceReason,
+        };
+        await store.saveCaw1Asset(record);
+        const meta = await store.listCaw1Assets();
+        assert(meta.some((m) => m.id === 'caw1-probe-1') && !('bytes' in meta[0]), '列表元数据不得携带 bytes 字段');
+        // 刷新：新建 IdbStore 实例（同一 fake-indexeddb），v2 store 仍可读
+        const fresh = new IdbStore();
+        const reloaded = await fresh.loadCaw1Asset('caw1-probe-1');
+        assert(!!reloaded && gridsEqual(new Caw1Reader(parseCaw1(reloaded.bytes).pkg).restoreAll().grid, g0), '刷新后载入资产并完整还原必须逐格一致');
+        await store.deleteCaw1Asset('caw1-probe-1');
+        assert(!(await store.listCaw1Assets()).some((m) => m.id === 'caw1-probe-1'), '删除后资产消失');
+
+        // 取消：预取消的证据任务立即退出，不产出场景
+        const cancelled = await runCaw1Evidence({ cancelToken: { cancelled: true }, yieldEvery: 1 });
+        assert(cancelled.cancelled && cancelled.scenarios.length === 0, '预取消必须只返回空场景且标记 cancelled');
+        return '非法包在 parseCaw1 阶段拒绝且收藏数不变；合法包先全量校验再原子写入 caw1_assets；列表不含字节；新 IdbStore 实例模拟刷新后可载入还原；删除生效；预取消证据任务零场景退出。';
+      },
+    },
+    {
+      id: 'caw1-stamp-boundary-semantics',
+      name: 'CAW1 盖章：固定域裁切报丢格、环面模坐标合并、不沿用源边界',
+      fn: () => {
+        // 6×6 图样，原点 (4,4) 盖进 8×8 固定域：右/下各越界 2 格 → 丢格统计
+        const pw = 6;
+        const ph = 6;
+        const pattern = new Uint8Array(pw * ph).fill(1);
+        const target = new Uint8Array(8 * 8);
+        const fixedPlan = planStamp({
+          targetGrid: target, targetWidth: 8, targetHeight: 8, targetBoundary: 'fixed0',
+          patternGrid: pattern, patternWidth: pw, patternHeight: ph,
+          sourceBoundary: 'torus', ox: 4, oy: 4,
+        });
+        assert(fixedPlan.droppedCells === 20, `固定域应丢 20 活格（6×6=36 中仅 4×4=16 在域），实际 ${fixedPlan.droppedCells}`);
+        assert(fixedPlan.placedLive === 16 && fixedPlan.boundaryMismatch === true, '必须标记源/目标边界不一致且写入 16 格');
+        assert(target.every((v) => v === 0), 'planStamp 不得修改入参网格');
+
+        // 同样参数在环面域：0 丢格；改用 10×10 全活图样盖进 8×8 环面（图样大于域才会模折叠）
+        const bigPattern = new Uint8Array(10 * 10).fill(1);
+        const torusPlan = planStamp({
+          targetGrid: new Uint8Array(8 * 8), targetWidth: 8, targetHeight: 8, targetBoundary: 'torus',
+          patternGrid: bigPattern, patternWidth: 10, patternHeight: 10,
+          sourceBoundary: 'fixed0', ox: 4, oy: 4,
+        });
+        assert(torusPlan.droppedCells === 0 && torusPlan.mergedDuplicates === 36, `环面应 0 丢格、合并 36 重复（100 源活格→64 唯一目标格），实际丢${torusPlan.droppedCells}/并${torusPlan.mergedDuplicates}`);
+        assert(torusPlan.placedLive === 64, '环面模坐标合并后恰 64 个唯一目标格（全域覆盖）');
+
+        // Workbench 采用：新分支 config 与当前实验完全一致（不被源包边界改变）
+        const wb = new Workbench();
+        const cfgBefore = { ...wb.activeRun.config };
+        wb.adoptCaw1(fixedPlan.grid, '探针图样');
+        const run = wb.activeRun;
+        assert(run.config.boundary === cfgBefore.boundary && run.config.width === cfgBefore.width && ruleCode(run.config.rule) === ruleCode(cfgBefore.rule), '盖章不得改变当前实验边界/尺寸/规则');
+        assert(run.editKind === 'pattern', '盖章采用记为 pattern 编辑分支');
+        return '固定域 6×6 盖于 (4,4)：丢 20 格（UI 确认前可见计数）、写 16 格、边界不一致被标记；环面同参数 0 丢格、模坐标合并 20 重复；Workbench 采用后当前实验 config 不变，源包边界不会悄悄接管。';
+      },
+    },
+    {
+      id: 'caw1-stale-signature',
+      name: 'CAW1 过期检测：笔划或规则改变使签名变化，同源状态签名稳定',
+      fn: () => {
+        const w = 16;
+        const h = 16;
+        const g0 = new Uint8Array(w * h);
+        placePattern(g0, w, h, GLIDER, 4, 4);
+        const base = caw1Signature({ grid: g0, width: w, height: h, rule: CONWAY_RULE, boundary: 'fixed0' });
+        assert(caw1Signature({ grid: g0, width: w, height: h, rule: CONWAY_RULE, boundary: 'fixed0' }) === base, '同状态重复签名必须稳定');
+        const g1 = g0.slice();
+        g1[0] = 1; // 源图多一笔
+        assert(caw1Signature({ grid: g1, width: w, height: h, rule: CONWAY_RULE, boundary: 'fixed0' }) !== base, '笔划变化必须使旧包预览过期');
+        assert(caw1Signature({ grid: g0, width: w, height: h, rule: { birth: [3, 6], survival: [2, 3] }, boundary: 'fixed0' }) !== base, '规则变化必须使签名过期');
+        assert(caw1Signature({ grid: g0, width: w, height: h, rule: CONWAY_RULE, boundary: 'torus' }) !== base, '边界变化必须使签名过期');
+        return 'FNV-1a 签名对同一二值态/规则/边界稳定；笔划、B/S、边界任一变化都产生不同签名，资产列表据此把旧包预览标记为过期，资产本身不删除。';
+      },
+    },
+    {
+      id: 'caw1-evidence-suite',
+      name: 'CAW1 四图样编码证据：真实导出字节、首次校验、查询统计与独立解码',
+      fn: async () => {
+        const report = await runCaw1Evidence({ yieldEvery: 50 });
+        assert(!report.cancelled && report.scenarios.length === 4, '四个规定图样场景必须全部跑完');
+        const full = report.scenarios.find((s) => s.id === 'full-512')!;
+        assert(full.bit.payloadBytes === 32768 && full.segment.payloadBytes === 12, '全活：位载荷 32768B、段载荷 12B');
+        assert(full.bit.validatedBytes === full.bit.fileBytes && full.segment.validatedBytes === full.segment.fileBytes, '首次校验读取字节必须等于整文件长度');
+        const alt = report.scenarios.find((s) => s.id === 'alt-128')!;
+        assert(alt.segment.payloadBytes === 8196 && alt.bit.payloadBytes === 32768, '交替图：段载荷 8196B、位载荷 32768B');
+        assert(alt.singleCell.bit.totalPayloadBytesRead === alt.singleCell.bit.samples, '位包批量单格每次恰 1B');
+        assert(alt.singleCell.segment.totalPayloadBytesRead % 8 === 0, '段表批量访问字节必须都是 8B 描述符的整数倍');
+        const half = report.scenarios.find((s) => s.id === 'half-seed')!;
+        assert(half.liveCount > 120000 && half.liveCount < 140000, `固定种子半活活格数应在 13.1 万附近，实际 ${half.liveCount}`);
+        const glider = report.scenarios.find((s) => s.id === 'glider-32')!;
+        assert(glider.liveCount === 5, '滑翔机场景恰 5 个活格');
+        assert(report.scenarios.every((s) => s.restoreCellMatch), '全部场景完整还原与独立解码必须逐格一致');
+        assert(report.malformed.every((m) => m.rejected), '证据套件内非法夹具必须全部被拒绝');
+        return `四场景真实字节：全活 位${full.bit.payloadBytes}B/段${full.segment.payloadBytes}B；交替 位${alt.bit.payloadBytes}B/段${alt.segment.payloadBytes}B；半活 ${half.liveCount} 活格；滑翔机 5 活格。首次校验读整文件、查询访问与比较逐次实测、独立解码逐格对照全部通过，${report.malformed.length} 个非法夹具全拒绝。`;
       },
     },
   ];

@@ -482,6 +482,42 @@ input[type="range"] { accent-color: var(--live); cursor: pointer; }
 .library-time { color: var(--text-faint); }
 .library-actions { display: flex; gap: 6px; flex: none; }
 
+/* ===== CAW1 二进制图样库 ===== */
+.caw-panel { display: flex; flex-direction: column; gap: 10px; }
+.caw-collect-row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+.caw-collect-row label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; flex: 1; min-width: 130px; }
+.caw-collect-row .btn { flex: none; }
+.caw-item { padding: 8px 10px; }
+.caw-item-active { border-color: var(--live); box-shadow: 0 0 0 1px rgba(62, 230, 168, 0.35); }
+.caw-item-main { flex: 1; min-width: 0; text-align: left; background: transparent; border: none; color: inherit; cursor: pointer; padding: 0; }
+.caw-open-badge { margin-left: 8px; font-size: 10px; padding: 1px 7px; }
+.caw-detail { border: 1px solid #1e2c4d; border-radius: 11px; padding: 12px; background: #0c1426; display: flex; flex-direction: column; gap: 10px; }
+.caw-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.caw-detail-head strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.caw-reason { margin: 0; background: var(--bg-elev); padding: 7px 9px; border-radius: 7px; line-height: 1.55; }
+.caw-thumb-row { display: flex; gap: 12px; align-items: center; }
+.caw-thumb {
+  display: grid; gap: 1px; width: 96px; height: 96px; flex: none;
+  padding: 4px; background: #060a15; border: 1px solid var(--border); border-radius: 8px;
+}
+.caw-thumb-pending { width: 46px; height: 46px; opacity: 0.55; }
+.caw-item .caw-thumb { width: 46px; height: 46px; padding: 3px; }
+.caw-thumb-window { width: auto; height: auto; max-width: 220px; max-height: 220px; }
+.caw-thumb span { aspect-ratio: 1; border-radius: 1px; min-width: 0; }
+.caw-thumb-live { background: var(--live); box-shadow: 0 0 3px rgba(62, 230, 168, 0.5); }
+.caw-thumb-dead { background: #101a30; }
+.caw-rule-preview { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.caw-rule-code { color: var(--amber); font-size: 15px; letter-spacing: 0.05em; }
+.caw-query-block, .caw-stamp-block { display: flex; flex-direction: column; gap: 7px; border-top: 1px dashed var(--border); padding-top: 10px; }
+.caw-win-inputs { display: flex; gap: 6px; align-items: flex-end; flex-wrap: wrap; }
+.caw-win-inputs label { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; }
+.caw-win-inputs .input { width: 64px; }
+.caw-win-error { color: #fca5a5; background: rgba(248, 113, 113, 0.1); border: 1px solid rgba(248, 113, 113, 0.4); padding: 6px 9px; border-radius: 7px; }
+.caw-win-result { display: flex; flex-direction: column; gap: 6px; }
+.caw-evidence-block { border-top: 1px dashed var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.caw-evidence-table { display: flex; flex-direction: column; gap: 9px; max-height: 320px; overflow-y: auto; }
+.caw-ev-row { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
+
 /* ===== Toast ===== */
 .toast-stack { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 100; max-width: min(420px, calc(100vw - 32px)); }
 .toast {

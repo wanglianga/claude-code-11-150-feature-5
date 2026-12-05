@@ -36,6 +36,15 @@ function click(btn: HTMLElement): void {
   });
 }
 
+function setInput(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+  if (!setter) throw new Error('HTMLInputElement.value setter 不可用');
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+}
+
 async function main(): Promise<number> {
   const container = document.getElementById('root')!;
   const root = createRoot(container);
@@ -47,7 +56,7 @@ async function main(): Promise<number> {
   // 1) 初始渲染
   const bodyText = document.body.textContent ?? '';
   check('顶栏标题渲染', bodyText.includes('元胞工作台'));
-  check('五个右侧标签页', document.querySelectorAll('.tab-btn').length === 5, `实际 ${document.querySelectorAll('.tab-btn').length}`);
+  check('六个右侧标签页', document.querySelectorAll('.tab-btn').length === 6, `实际 ${document.querySelectorAll('.tab-btn').length}`);
   check('规则代号初始 B3/S23', (document.querySelector('.rule-code-display')?.textContent ?? '').includes('B3/S23'), document.querySelector('.rule-code-display')?.textContent);
   check('Canvas 元素已挂载', !!document.querySelector('canvas.pixel-canvas'));
   check('版本向量芯片', bodyText.includes('初态 v') && bodyText.includes('epoch'));
@@ -113,9 +122,9 @@ async function main(): Promise<number> {
     await sleep(250);
     checkItems = document.querySelectorAll('.check-item').length;
     failItems = document.querySelectorAll('.check-fail').length;
-    if (checkItems >= 13) break;
+    if (checkItems >= 20) break;
   }
-  check('验证面板渲染 13 项核查', checkItems === 13, `items=${checkItems}`);
+  check('验证面板渲染 20 项核查', checkItems === 20, `items=${checkItems}`);
   check('浏览器内核查全部通过', failItems === 0, `fail=${failItems}; ${[...document.querySelectorAll('.check-fail .check-name')].map((e) => e.textContent).join('; ')}`);
 
   // 8) 保存到 IndexedDB → 实验库出现记录
@@ -132,10 +141,76 @@ async function main(): Promise<number> {
   const toastText = document.body.textContent ?? '';
   check('导出 JSON 成功提示', toastText.includes('已导出 JSON'));
 
-  // 10) 撤销分支回到父运行（B3/S23）
+  // 9b) CAW1 图样库：收藏 → 列表/预览 → 窗口查询 → 越界拒绝 → 盖章采用 → 编码证据 → 删除
+  const origConfirm = window.confirm;
+  window.confirm = () => true; // 本块内确认框一律同意（取消路径由核心核查 caw1-idb/stamp 覆盖）
+  try {
+    click(buttonByText('CAW1 图样库'));
+    await act(async () => { await sleep(120); });
+    check('CAW1 面板渲染收藏按钮', !!buttonByText('收藏当前初态'));
+    const runsBefore = document.querySelectorAll('.run-item').length;
+    click(buttonByText('收藏当前初态'));
+    await act(async () => { await sleep(300); });
+    const cawItems = document.querySelectorAll('.caw-item');
+    check('CAW1 资产出现在列表', cawItems.length >= 1, `items=${cawItems.length}`);
+    check('资产行展示双编码字节', (cawItems[0]?.textContent ?? '').includes('位包') && (cawItems[0]?.textContent ?? '').includes('段表'));
+
+    // 打开详情 → 迷你预览与规则预览
+    const openBtn = document.querySelector('.caw-item-main') as HTMLButtonElement;
+    click(openBtn);
+    await act(async () => { await sleep(200); });
+    check('列表预览直接由编码窗口渲染', document.querySelectorAll('.caw-thumb span').length > 0);
+    check('规则预览展示代号', (document.querySelector('.caw-rule-code')?.textContent ?? '').includes('B'));
+
+    // 合法矩形窗口
+    const numInputs = [...document.querySelectorAll('.caw-query-block input')] as HTMLInputElement[];
+    check('窗口四个坐标输入框', numInputs.length === 4);
+    setInput(numInputs[0], '0'); setInput(numInputs[1], '0'); setInput(numInputs[2], '7'); setInput(numInputs[3], '7');
+    click(buttonByText('查窗口'));
+    await act(async () => { await sleep(100); });
+    check('窗口查询返回 64 格与访问统计', (document.querySelector('.caw-win-result')?.textContent ?? '').includes('64 格') && (document.querySelector('.caw-win-result')?.textContent ?? '').includes('读载荷'));
+
+    // 越界窗口必须明确拒绝
+    setInput(numInputs[2], '9999');
+    click(buttonByText('查窗口'));
+    await act(async () => { await sleep(100); });
+    check('越界窗口被明确拒绝', (document.querySelector('.caw-win-error')?.textContent ?? '').includes('越界'));
+
+    // 盖章采用（滑翔机在 64×64 域内，无丢格），产生新初态分支
+    const stampInputs = [...document.querySelectorAll('.caw-stamp-block input')] as HTMLInputElement[];
+    setInput(stampInputs[0], '0'); setInput(stampInputs[1], '0');
+    click(buttonByText('盖章'));
+    await act(async () => { await sleep(200); });
+    check('盖章产生新运行分支', document.querySelectorAll('.run-item').length === runsBefore + 1);
+    check('盖章成功提示', (document.body.textContent ?? '').includes('盖章完成'));
+
+    // 编码证据：四场景 + 非法夹具
+    click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('运行四图样编码证据'))!);
+    let evRows = 0;
+    for (let i = 0; i < 80; i++) {
+      await sleep(250);
+      evRows = document.querySelectorAll('.caw-ev-row').length;
+      if (evRows >= 4) break;
+    }
+    check('编码证据渲染 4 个图样场景', evRows === 4, `rows=${evRows}`);
+    check('证据非法夹具全部拒绝', (document.querySelector('.caw-evidence-block')?.textContent ?? '').includes('全部拒绝 = 是'));
+
+    // 删除资产
+    const delBtn = document.querySelector('.caw-item .btn-danger-icon') as HTMLButtonElement;
+    click(delBtn);
+    await act(async () => { await sleep(200); });
+    check('删除后 CAW1 列表清空', document.querySelectorAll('.caw-item').length === 0);
+  } finally {
+    window.confirm = origConfirm;
+  }
+
+  // 10) 撤销分支：CAW1 盖章多产生了一层分支，连撤两次回到 B3/S23 祖父运行
   click(buttonByText('撤销编辑'));
   await act(async () => { await sleep(60); });
-  check('撤销后回到 B3/S23 父运行', (document.querySelector('.rule-code-display')?.textContent ?? '').includes('B3/S23'), document.querySelector('.rule-code-display')?.textContent);
+  check('第一次撤销回到盖章父运行（B03/S23）', (document.querySelector('.rule-code-display')?.textContent ?? '').includes('B03/S23'), document.querySelector('.rule-code-display')?.textContent);
+  click(buttonByText('撤销编辑'));
+  await act(async () => { await sleep(60); });
+  check('第二次撤销回到 B3/S23 祖父运行', (document.querySelector('.rule-code-display')?.textContent ?? '').includes('B3/S23'), document.querySelector('.rule-code-display')?.textContent);
 
   // 控制台不应有 React 渲染崩溃类错误（允许 act/Not implemented 噪声）。
   const fatal = smokeErrors.filter((e) => /React will try to recreate|Uncaught|Cannot read|is not a function|TypeError|Error:/.test(e) && !e.includes('Not implemented'));

@@ -21,6 +21,7 @@ import {
   formatBenchmarkSummary,
   type BenchmarkReport,
 } from '../src/core/bench';
+import { runCaw1Evidence, formatCaw1EvidenceMarkdown } from '../src/core/caw1Evidence';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, '..');
@@ -59,6 +60,27 @@ async function main(): Promise<number> {
     benchmarks.push(b);
   }
 
+  hr('CAW1 图样库编码证据（四图样真实字节/校验/查询统计/独立解码）');
+  const caw1Report = await runCaw1Evidence({
+    yieldEvery: 200,
+    onProgress: (done, total, current) => {
+      process.stdout.write(`\r  [${done}/${total}] ${current.padEnd(40)}`);
+    },
+  });
+  process.stdout.write('\n');
+  const caw1Ok =
+    !caw1Report.cancelled &&
+    caw1Report.scenarios.length === 4 &&
+    caw1Report.scenarios.every((s) => s.restoreCellMatch) &&
+    caw1Report.malformed.every((m) => m.rejected);
+  for (const s of caw1Report.scenarios) {
+    console.log(
+      `  ${s.name}: 位包 ${s.bit.fileBytes}B(载荷${s.bit.payloadBytes}) / 段表 ${s.segment.fileBytes}B(载荷${s.segment.payloadBytes}, ${s.segment.segmentCount}段)；` +
+        `单格 n=${s.singleCell.bit.samples} 位包${s.singleCell.bit.totalPayloadBytesRead}B vs 段表${s.singleCell.segment.totalPayloadBytesRead}B/${s.singleCell.segment.totalComparisons}比较`,
+    );
+  }
+  console.log(`  非法夹具 ${caw1Report.malformed.length} 个全部拒绝=${caw1Report.malformed.every((m) => m.rejected)}；独立解码一致=${caw1Report.independentDecode.allCellsMatch}`);
+
   const coreOk = report.allPassed;
   const benchOk = benchmarks.every((b) => b.allDenseMatchReference && b.allSparseMatchReference && !b.cancelled && b.generations === 100);
 
@@ -91,10 +113,13 @@ async function main(): Promise<number> {
     md.push('');
   }
   md.push('');
+  md.push(formatCaw1EvidenceMarkdown(caw1Report).trimEnd());
+  md.push('');
   md.push('## 结论');
   md.push('');
   md.push(`- 核心核查：${report.checks.filter((c) => c.passed).length}/${report.checks.length} 通过 → ${coreOk ? 'PASS' : 'FAIL'}`);
   md.push(`- 基准逐代对照：${benchOk ? '两个场景各 100 代 dense/sparse/reference 活格集合逐代完全一致 → PASS' : '存在不一致 → FAIL'}`);
+  md.push(`- CAW1 编码证据：4 场景 ${caw1Ok ? '完整还原/独立解码全一致、非法夹具全拒绝 → PASS' : '存在失败 → FAIL'}`);
   md.push('- 绘图工作量口径：Canvas 视图每帧按 width×height 个像素写入 ImageData（RGBA 4 字节/像素），实际 changedCells 与 renderMs 由浏览器 CanvasView 回报到性能面板。');
   md.push('');
 
@@ -103,8 +128,8 @@ async function main(): Promise<number> {
   writeFileSync(resolve(docsDir, 'VERIFICATION.md'), md.join('\n'), 'utf8');
   console.log(`\n报告已写入 docs/VERIFICATION.md (${md.join('\n').length} 字符)`);
 
-  if (!coreOk || !benchOk) {
-    console.error('\nVERIFY FAILED: coreOk=%s benchOk=%s', coreOk, benchOk);
+  if (!coreOk || !benchOk || !caw1Ok) {
+    console.error('\nVERIFY FAILED: coreOk=%s benchOk=%s caw1Ok=%s', coreOk, benchOk, caw1Ok);
     process.exit(1);
   }
   console.log('\nALL VERIFICATION CHECKS PASSED');

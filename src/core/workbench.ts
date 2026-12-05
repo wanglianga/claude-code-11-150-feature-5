@@ -311,6 +311,16 @@ export class Workbench {
   }
 
   /**
+   * 盖章采用 CAW1 图样：draft 已由 caw1.planStamp 按“当前实验边界”算好
+   * （固定域裁切计数/环面模坐标合并都在 UI 确认后执行）。
+   * 这里只把草稿提交为新初态分支，config（含边界、B/S）保持当前实验不变，
+   * 因此不可能沿用源文件边界悄悄改变当前实验。
+   */
+  adoptCaw1(draft: CellGrid, sourceName: string): RunRecord {
+    return this.commitEdit(draft, { kind: 'pattern', label: `CAW1 盖章 · ${sourceName}` });
+  }
+
+  /**
    * 应用新的代号/边界/尺寸 —— 一律建立新运行。
    * 尺寸变化时把当前显示网格左上角对齐映射到新域；规则/边界变化时沿用当前显示格集合。
    */

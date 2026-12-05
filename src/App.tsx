@@ -11,8 +11,9 @@ import { MetricsPanel } from './components/MetricsPanel';
 import { BenchPanel } from './components/BenchPanel';
 import { VerifyPanel } from './components/VerifyPanel';
 import { LibraryPanel } from './components/LibraryPanel';
+import { Caw1Panel } from './components/Caw1Panel';
 import {
-  IconSave, IconDownload, IconUpload, IconSearch, IconChart, IconBolt, IconFlask, IconDb,
+  IconSave, IconDownload, IconUpload, IconSearch, IconChart, IconBolt, IconFlask, IconDb, IconGrid,
 } from './components/icons';
 import type { Tool, RightTab, ToastMsg } from './ui/types';
 
@@ -22,6 +23,7 @@ const TABS: Array<{ id: RightTab; label: string; icon: React.ReactNode }> = [
   { id: 'bench', label: '性能基准', icon: <IconBolt width={15} height={15} /> },
   { id: 'verify', label: '验证核查', icon: <IconFlask width={15} height={15} /> },
   { id: 'library', label: '实验库', icon: <IconDb width={15} height={15} /> },
+  { id: 'caw1', label: 'CAW1 图样库', icon: <IconGrid width={15} height={15} /> },
 ];
 
 function slugify(name: string): string {
@@ -49,6 +51,7 @@ export default function App() {
   const [rightTab, setRightTab] = useState<RightTab>('inspect');
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
   const [libTick, setLibTick] = useState(0);
+  const [cawTick, setCawTick] = useState(0);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const toastSeq = useRef(0);
 
@@ -393,6 +396,18 @@ export default function App() {
                 }}
                 notify={notify}
                 pausePlayback={pausePlayback}
+              />
+            )}
+            {rightTab === 'caw1' && (
+              <Caw1Panel
+                wb={wb}
+                refreshTick={cawTick}
+                notify={notify}
+                pausePlayback={pausePlayback}
+                onAdopted={() => {
+                  setCawTick((t) => t + 1);
+                  setInspect(null);
+                }}
               />
             )}
           </div>
